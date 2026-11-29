@@ -69,14 +69,13 @@ jobs:
           cd /tmp/out
           ls -la
           if [ -f "$CSBIN/Il2CppDumper.dll" ]; then
-            dotnet "$CSBIN/Il2CppDumper.dll" libil2cpp.so global-metadata.dat ./ dump_config.json < /dev/null || \
-              dotnet "$CSBIN/Il2CppDumper.dll" libil2cpp.so global-metadata.dat ./ < /dev/null
+            dotnet "$CSBIN/Il2CppDumper.dll" libil2cpp.so global-metadata.dat . < /dev/null
           elif [ -d /tmp/idbin ]; then
-            mono /tmp/idbin/Il2CppDumper.exe libil2cpp.so global-metadata.dat ./ dump_config.json < /dev/null || \
-              mono /tmp/idbin/Il2CppDumper.exe libil2cpp.so global-metadata.dat ./ < /dev/null
+            mono /tmp/idbin/Il2CppDumper.exe libil2cpp.so global-metadata.dat . < /dev/null
           else
             exit 1
           fi
+          test -f dump.cs && wc -c dump.cs script.json
           echo "--- out:"
           ls -la
 
