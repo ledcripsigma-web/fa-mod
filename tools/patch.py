@@ -85,17 +85,18 @@ def main():
     if not os.path.exists(zipalign):
         zipalign = "zipalign"
     sh(f"{zipalign} -f 4 built.apk aligned.apk")
-    shutil.rmtree(f"{W}/signed", ignore_errors=True)
     ks = f"{os.path.expanduser('~')}/.fa_keystore.jks"
     if not os.path.exists(ks):
         sh(f"keytool -genkeypair -keystore {ks} -alias fa -keyalg RSA -keysize 2048 "
            f"-validity 10000 -storepass famod123 -keypass famod123 -dname CN=famod")
-    sh(f"java -jar signer.jar -a aligned.apk --ks {ks} --ksAlias fa "
-       f"--ksPass famod123 --ksKeyPass famod123 --out signed --overwrite")
-    apks = glob.glob("signed/*.apk")
-    assert apks, "no signed apk"
+    apksigner = f"{bt}/apksigner" if bt else "apksigner"
+    if not os.path.exists(apksigner):
+        apksigner = "apksigner"
     final = f"{OUT}/fa-mod.apk"
-    shutil.copy(apks[0], final)
+    if os.path.exists(final):
+        os.remove(final)
+    sh(f"{apksigner} sign --ks {ks} --ks-pass pass:famod123 --key-pass pass:famod123 "
+       f"--out {final} aligned.apk")
     print("FINAL", final, os.path.getsize(final))
     json.dump({"version": os.environ.get("GAME_VER", "unknown")}, open(f"{OUT}/meta.json", "w"))
 
