@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 typedef void* (*fnptr)();
-struct Arr { void* k; void* mon; void* bounds; uintptr_t len; };
+struct Arr { void* k; void* mon; void* bounds; uintptr_t len; void* vector[]; };
 
 static void* (*dom_get)();
 static void* (*dom_asms)(void*);
