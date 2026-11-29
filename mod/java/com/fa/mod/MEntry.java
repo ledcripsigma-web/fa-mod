@@ -94,7 +94,6 @@ public class MEntry {
         wm.addView(esp,lep);
 
         // main button
-        resizeFromCfg();
         WindowManager.LayoutParams blp=baseLP(false);
         blp.width=dip(spF(K_BSIZE,42));
         blp.height=dip(spF(K_BSIZE,42));
