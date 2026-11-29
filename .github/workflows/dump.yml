@@ -60,7 +60,8 @@ jobs:
           echo "--- csproj frameworks:"
           cat Il2CppDumper/*.csproj 2>/dev/null | grep -i targetframework || true
           CSBIN=/tmp/ipdbin
-          dotnet publish Il2CppDumper/Il2CppDumper.csproj -c Release -o "$CSBIN" || {
+          dotnet publish Il2CppDumper/Il2CppDumper.csproj -c Release -f net8.0 -o "$CSBIN" || \
+            dotnet publish Il2CppDumper/Il2CppDumper.csproj -c Release -f net6.0 -o "$CSBIN" || {
             sudo apt-get update -qq && sudo apt-get install -y -qq mono-complete > /dev/null
             RELURL=$(curl -sL https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep browser_download_url | grep -vi framework | cut -d'"' -f4 | head -1)
             curl -sL -o id.zip "$RELURL" && unzip -q id.zip -d /tmp/idbin
