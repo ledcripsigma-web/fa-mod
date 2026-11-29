@@ -1,15 +1,9 @@
-import json, bisect, struct, base64, hashlib, re, sys
+import json, bisect, struct
 from elftools.elf.elffile import ELFFile
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 
 OUT='/tmp/out/'
 lits=json.load(open(OUT+'stringliteral.json'))
-needle='uninstall this version'
-idx=va=None
-for i,e in enumerate(lits):
-    if needle in e.get('value',''):
-        idx=i; va=int(e['address'],16); break
-print('LITERAL_INDEX',idx,'VA',hex(va) if va else None)
 sc=json.load(open(OUT+'script.json'))
 meths=sorted((m['Address'],m['Name']) for m in sc['ScriptMethod'])
 maddrs=[a for a,_ in meths]
@@ -18,77 +12,86 @@ def meth_at(a):
     if i<0: return '?'
     return '%s @%x'%(meths[i][1],meths[i][0])
 
+def find_lit(s):
+    for i,e in enumerate(lits):
+        if s in e.get('value',''): return i,int(e['address'],16)
+    return None,None
+
+idx,va=find_lit('uninstall this version')
+cidx,cva=find_lit('FaCssLoginCalendarView.BuyEliteInStore')
+print('TARGET',idx,hex(va) if va else None)
+print('CAL_LIT',cidx,hex(cva) if cva else None)
+
 f=open(OUT+'libil2cpp.so','rb'); elf=ELFFile(f)
-sec=elf.get_section_by_name('.text')
-base=sec['sh_addr']; off=sec['sh_offset']; size=sec['sh_size']
-print('TEXT',hex(base),hex(off),hex(size))
-f.seek(off); data=f.read(size)
-md=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
-md.detail=True
+secs=[s for s in elf.iter_sections() if (s['sh_flags'] & 0x4) and s['sh_size']>0]
+print('EXEC_SECS',[(s.name,hex(s['sh_addr']),hex(s['sh_offset']),hex(s['sh_size'])) for s in secs])
+md=Cs(CS_ARCH_ARM64,CS_MODE_ARM); md.detail=True
 
-hits=[]
-for i in range(0,len(data)-4,4):
-    w=struct.unpack_from('<I',data,i)[0]
-    if (w & 0x7F800000)==0x52800000 and ((w>>21)&3)==0:
-        if ((w>>5)&0xFFFF)==idx: hits.append((base+i,w&0x1F,'movz'))
-    elif (w & 0x7F800000)==0x12800000 and ((w>>21)&3)==0:
-        if ((~(w>>5))&0xFFFF)==idx: hits.append((base+i,w&0x1F,'movn'))
+def sec_for(a):
+    for s in secs:
+        if s['sh_addr']<=a<s['sh_addr']+s['sh_size']: return s
+    return None
+
+def disasm_range(addr,count=100):
+    s=sec_for(addr)
+    if not s: return
+    f.seek(s['sh_offset']+addr-s['sh_addr']); code=f.read(count*4)
+    for ins in md.disasm(code,addr):
+        print('  ',hex(ins.address),ins.mnemonic,ins.op_str)
+
+cal=next((m['Address'] for m in sc['ScriptMethod'] if m['Name']=='FaCssLoginCalendarView$$BuyEliteInStore'),None)
+print('CAL_METHOD',hex(cal) if cal else None)
+if cal: disasm_range(cal,90)
+
+hits=[]; ptr=[]
+for s in secs:
+    f.seek(s['sh_offset']); data=f.read(s['sh_size']); base=s['sh_addr']
+    for i in range(0,len(data)-4,4):
+        w=struct.unpack_from('<I',data,i)[0]
+        if (w & 0x7F800000)==0x52800000 and ((w>>21)&3)==0 and ((w>>5)&0xFFFF)==idx:
+            hits.append((base+i,w&0x1F,'movz'))
+        elif (w & 0x7F800000)==0x12800000 and ((w>>21)&3)==0 and ((~(w>>5))&0xFFFF)==idx:
+            hits.append((base+i,w&0x1F,'movn'))
+    regs={}
+    for ins in md.disasm(data,base):
+        m=ins.mnemonic; ops=ins.operands
+        if m=='adrp' and len(ops)==2 and ops[0].type==1 and ops[1].type==2:
+            regs[ops[0].reg]=ops[1].imm
+        elif m in ('add','sub') and len(ops)==3 and ops[1].type==1 and ops[2].type==2:
+            rn=ops[1].reg
+            if rn in regs:
+                v=regs[rn]+(ops[2].imm if m=='add' else -ops[2].imm)
+                if v==va: ptr.append((ins.address,'add'))
+        elif m.startswith('ldr') and len(ops)==2 and ops[1].type==3:
+            mem=ops[1].mem
+            if mem.base in regs:
+                v=regs[mem.base]+mem.disp
+                if v==va: ptr.append((ins.address,'ldr'))
+
 print('IMM_HITS',len(hits))
+for a,r,k in hits[:20]: print('HIT',hex(a),k,'r%d'%r,meth_at(a))
+print('PTR_HITS',len(ptr))
+for a,k in ptr[:20]: print('PTRHIT',hex(a),k,meth_at(a))
 
-adrp_hits=[]; regs={}; bl_stream=[]
-for ins in md.disasm(data,base):
-    m=ins.mnemonic; ops=ins.operands
-    if m=='adrp' and len(ops)==2 and ops[0].type==1 and ops[1].type==2:
-        regs[ops[0].reg]=ops[1].imm
-    elif m in ('add','sub') and len(ops)==3 and ops[1].type==1 and ops[2].type==2:
-        rn=ops[1].reg
-        if rn in regs:
-            val=regs[rn]+(ops[2].imm if m=='add' else -ops[2].imm)
-            if val==va: adrp_hits.append((ins.address,ops[0].reg))
-    if m=='bl' and ops and ops[0].type==2:
-        bl_stream.append((ins.address,ops[0].imm))
-print('ADRP_HITS',len(adrp_hits),[(hex(a),r) for a,r in adrp_hits[:10]])
-
-def bl_after(addr,dist=12):
+def bl_after(a,dist=14):
+    s=sec_for(a)
+    if not s: return []
+    f.seek(s['sh_offset']+a-s['sh_addr']); code=f.read(dist*4)
     out=[]
-    for a,t in bl_stream:
-        if a<=addr: continue
-        if a-addr>dist*4: break
-        out.append((hex(a),hex(t)))
-    return out[:3]
+    for ins in md.disasm(code,a):
+        if ins.mnemonic=='bl' and ins.operands and ins.operands[0].type==2:
+            out.append((hex(ins.address),hex(ins.operands[0].imm)))
+    return out[:2]
 
-seen=set()
-for a,r,k in hits:
-    if (a,r) in seen: continue
-    seen.add((a,r))
-    print('HIT',hex(a),k,'r%d'%r,'method',meth_at(a),'bl',bl_after(a))
-for a,r in adrp_hits:
-    print('PTRHIT',hex(a),'method',meth_at(a),'bl',bl_after(a))
+def win(a,before=8,after=12):
+    s=sec_for(a)
+    if not s: return
+    st=max(s['sh_addr'],a-before*4)
+    f.seek(s['sh_offset']+st-s['sh_addr']); code=f.read((a-st)+after*4)
+    for ins in md.disasm(code,st):
+        print('>>' if ins.address==a else '  ',hex(ins.address),ins.mnemonic,ins.op_str)
 
-def win(addr,before=10,after=16):
-    s=max(base,addr-before*4)
-    f.seek(off+(s-base)); c=f.read((addr-s)+after*4)
-    for ins in md.disasm(c,s):
-        print('>>' if ins.address==addr else '  ',hex(ins.address),ins.mnemonic,ins.op_str)
-for a,r,k in hits[:5]:
-    print('--- window',hex(a),meth_at(a)); win(a)
-for a,r in adrp_hits[:3]:
-    print('--- ptr window',hex(a),meth_at(a)); win(a)
-
-try:
-    txt=open(OUT+'cert.txt').read()
-    m=re.search(r'SHA256:\s*([0-9A-Fa-f:]+)',txt)
-    if m:
-        hx=m.group(1).replace(':','').lower(); raw=bytes.fromhex(hx)
-        cands={hx,hx.upper(),':'.join(hx[i:i+2] for i in range(0,len(hx),2)).upper(),':'.join(hx[i:i+2] for i in range(0,len(hx),2))}
-        cands.add(base64.b64encode(raw).decode()); cands.add(hashlib.sha1(raw).hexdigest())
-        print('CERT_SHA256',hx)
-        for i,e in enumerate(lits):
-            if e.get('value','') in cands: print('CERT_LITERAL_MATCH',i,repr(e['value']))
-except Exception as ex:
-    print('cert check err',ex)
-
-for i,e in enumerate(lits):
-    v=e.get('value','')
-    if any(k in v for k in ['official install','flagged','redownload the game','AUTH-BANNED','security error has been detected']):
-        print('STR',i,repr(v)[:200])
+for a,r,k in hits[:6]:
+    print('--- win',hex(a),meth_at(a),'bl',bl_after(a)); win(a)
+for a,k in ptr[:6]:
+    print('--- ptr win',hex(a),k,meth_at(a),'bl',bl_after(a)); win(a)

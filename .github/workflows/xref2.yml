@@ -1,0 +1,76 @@
+name: xref2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  xref:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download xapk
+        run: |
+          cd /tmp
+          curl -sL --retry 3 -o fa.xapk "https://d.apkpure.net/b/XAPK/com.blayzegames.newfps?version=latest&nc=arm64-v8a"
+          du -h fa.xapk
+
+      - name: extract
+        run: |
+          cd /tmp && mkdir -p x out && cd x
+          unzip -q ../fa.xapk
+          BASE=$(find . -maxdepth 2 -name '*.apk' ! -iname '*config*' ! -iname '*AssetPack*' | head -1)
+          CFG=$(find . -maxdepth 2 -iname '*config*arm64*apk' | head -1)
+          cp "$BASE" /tmp/out/base.apk
+          META_PATH=$(zipinfo -1 "$BASE" | grep -i global-metadata.dat | head -1)
+          unzip -qo "$BASE" "$META_PATH"
+          cp "$META_PATH" /tmp/out/global-metadata.dat
+          unzip -qo "$CFG" "lib/arm64-v8a/*"
+          cp lib/arm64-v8a/libil2cpp.so /tmp/out/libil2cpp.so
+          ls -la /tmp/out
+
+      - name: run dumper
+        run: |
+          cd /tmp
+          git clone --depth 1 https://github.com/Perfare/Il2CppDumper.git ipd
+          cd ipd
+          dotnet publish Il2CppDumper/Il2CppDumper.csproj -c Release -f net8.0 -o /tmp/ipdbin
+          cd /tmp/out
+          dotnet /tmp/ipdbin/Il2CppDumper.dll libil2cpp.so global-metadata.dat . < /dev/null || true
+          ls -la
+
+      - name: analyze
+        run: |
+          pip install -q pyelftools capstone
+          python3 tools/xref.py 2>&1 | tail -200
+
+      - name: pairip smali
+        run: |
+          cd /tmp/out
+          curl -sL -o apkeditor.jar https://github.com/REAndroid/APKEditor/releases/download/V1.4.2/APKEditor-1.4.2.jar
+          java -jar apkeditor.jar d -i base.apk -o dec > /dev/null 2>&1 || true
+          echo "=== pairip files:"
+          find dec -path '*pairip*' -name '*.smali' | sort
+          echo "=== native pairip:"
+          unzip -l base.apk | grep -i pairip
+          echo "=== manifest app:"
+          java -jar apkeditor.jar x -i base.apk -o man AndroidManifest.xml > /dev/null 2>&1 || true
+          grep -nE '<application|provider|pairip|license|meta-data' man/AndroidManifest.xml | head -50
+          echo "=== Application:"
+          cat $(find dec -path '*pairip*' -name 'Application.smali' | head -1) 2>/dev/null | head -120
+          echo "=== LicenseClient:"
+          cat $(find dec -path '*pairip*' -name 'LicenseClient.smali' | head -1) 2>/dev/null | head -160
+          echo "=== LicenseActivity:"
+          cat $(find dec -path '*pairip*' -name 'LicenseActivity.smali' | head -1) 2>/dev/null | head -80
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xref2-out
+          retention-days: 5
+          path: |
+            /tmp/out/dump.cs
+            /tmp/out/script.json
+            /tmp/out/stringliteral.json
