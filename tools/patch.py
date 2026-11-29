@@ -28,7 +28,13 @@ def main():
 
     # 1 merge splits
     if not os.path.exists("merged.apk"):
-        sh(f"java -jar apkeditor.jar m -i {xapk} -o merged.apk")
+        r=subprocess.run(f"java -jar apkeditor.jar m -i {xapk} -o merged.apk",shell=True,capture_output=True,text=True)
+        if r.returncode!=0 or not os.path.exists("merged.apk"):
+            print("merge from xapk failed, unzipping and merging dir")
+            shutil.rmtree("xdir",ignore_errors=True)
+            os.makedirs("xdir")
+            sh(f"unzip -q {xapk} -d xdir")
+            sh("java -jar apkeditor.jar m -i xdir -o merged.apk")
     print("merged:", os.path.getsize("merged.apk"))
 
     # 2 decode to smali
@@ -61,12 +67,17 @@ def main():
 
     # 4 drop old signatures, add classes2.dex + libfa.so
     sh("zip -qd built.apk 'META-INF/*' || true", check=False)
+    names=set(subprocess.run("unzip -l built.apk",shell=True,capture_output=True,text=True).stdout.split())
+    idx=2
+    while f"classes{idx}.dex" in names: idx+=1
+    dexname=f"classes{idx}.dex"
     add = f"{W}/addon"
     shutil.rmtree(add, ignore_errors=True)
     os.makedirs(f"{add}/modlib")
-    shutil.copy(f"{IN}/classes2.dex", f"{add}/classes2.dex")
+    shutil.copy(f"{IN}/classes2.dex", f"{add}/{dexname}")
     shutil.copy(f"{IN}/libfa.so", f"{add}/modlib/libfa.so")
-    sh(f"cd {add} && zip -q -r {W}/built.apk classes2.dex modlib")
+    sh(f"cd {add} && zip -q -r {W}/built.apk {dexname} modlib")
+    print("packed", dexname)
 
     # 5 align + sign
     bt = os.environ.get("ANDROID_BT", "").strip()

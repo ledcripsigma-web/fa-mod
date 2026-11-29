@@ -35,12 +35,14 @@ jobs:
 
       - name: game version and download
         run: |
-          VER=$(curl -sL https://m.apkpure.com/forward-assault/com.blayzegames.newfps/download | grep -oE 'Forward Assault [0-9]+\.[0-9]+' | head -1 | awk '{print $2}')
-          echo "GAME_VER=${VER:-unknown}" >> "$GITHUB_ENV"
-          echo "game version: $VER"
           mkdir -p /tmp/in
           cd /tmp/in
-          curl -sL --retry 3 -o fa.xapk "https://d.apkpure.net/b/XAPK/com.blayzegames.newfps?version=latest&nc=arm64-v8a"
+          URL="https://d.apkpure.net/b/XAPK/com.blayzegames.newfps?version=latest&nc=arm64-v8a"
+          VER=$(curl -sIL "$URL" | grep -i '^location' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          [ -z "$VER" ] && VER=$(curl -sL "https://m.apkpure.com/forward-assault/com.blayzegames.newfps/download" | grep -oE 'Forward Assault [0-9]+\.[0-9]+' | head -1 | awk '{print $2}')
+          echo "GAME_VER=${VER:-unknown}" >> "$GITHUB_ENV"
+          echo "game version: ${VER:-unknown}"
+          curl -sL --retry 3 -o fa.xapk "$URL"
           du -h fa.xapk
 
       - name: native mod
