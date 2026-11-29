@@ -8,6 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
@@ -37,7 +39,7 @@ jobs:
       - name: cert info
         run: |
           keytool -printcert -jarfile /tmp/out/base.apk > /tmp/out/cert.txt 2>&1 || true
-          cat /tmp/out/cert.txt | head -20
+          head -20 /tmp/out/cert.txt
 
       - name: run dumper
         run: |
@@ -52,123 +54,7 @@ jobs:
       - name: analyze xrefs
         run: |
           pip install -q pyelftools capstone
-          cat > /tmp/analyze.py <<'PY'
-import json, bisect, struct, sys, base64, hashlib, re
-from elftools.elf.elffile import ELFFile
-from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
-
-OUT='/tmp/out/'
-lits=json.load(open(OUT+'stringliteral.json'))
-needle='uninstall this version'
-idx=va=None
-for i,e in enumerate(lits):
-    if needle in e.get('value',''):
-        idx=i; va=int(e['address'],16); break
-print('LITERAL_INDEX',idx,'VA',hex(va))
-sc=json.load(open(OUT+'script.json'))
-meths=sorted((m['Address'],m['Name']) for m in sc['ScriptMethod'])
-maddrs=[a for a,_ in meths]
-def meth_at(a):
-    i=bisect.bisect_right(maddrs,a)-1
-    if i<0: return '?'
-    return '%s @%x'%(meths[i][1],meths[i][0])
-
-f=open(OUT+'libil2cpp.so','rb'); elf=ELFFile(f)
-sec=elf.get_section_by_name('.text')
-base=sec['sh_addr']; off=sec['sh_offset']; size=sec['sh_size']
-print('TEXT',hex(base),hex(off),hex(size))
-f.seek(off); data=f.read(size)
-md=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
-md.detail=True
-
-# --- movz/movn immediate hits
-hits=[]
-for i in range(0,len(data)-4,4):
-    w=struct.unpack_from('<I',data,i)[0]
-    sf=w>>31
-    if (w & 0x7F800000)==0x52800000 and ((w>>21)&3)==0:  # movz
-        imm=(w>>5)&0xFFFF
-        if imm==idx: hits.append((base+i,w&0x1F,'movz'))
-    elif (w & 0x7F800000)==0x12800000 and ((w>>21)&3)==0:  # movn
-        imm=(~(w>>5))&0xFFFF
-        if imm==idx: hits.append((base+i,w&0x1F,'movn'))
-print('IMM_HITS',len(hits))
-
-# --- adrp/add literal address hits (single pass)
-adrp_hits=[]; regs={}
-bl_stream=[]
-last=[]
-for ins in md.disasm(data,base):
-    m=ins.mnemonic; ops=ins.operands
-    if m=='adrp' and len(ops)==2:
-        try: regs[ops[0].reg]=ops[1].imm
-        except: pass
-    elif m in ('add','sub') and len(ops)==3 and ops[1].type==1:
-        rn=ops[1].reg; imm=ops[2].imm if ops[2].type==2 else None
-        if imm is not None and rn in regs:
-            val=regs[rn]+(imm if m=='add' else -imm)
-            if val==va:
-                adrp_hits.append((ins.address,ops[0].reg))
-    if m=='bl':
-        bl_stream.append((ins.address,ops[0].imm))
-print('ADRP_HITS',len(adrp_hits),[(hex(a),r) for a,r in adrp_hits[:10]])
-
-# bl after each hit
-def bl_after(addr,dist=12):
-    out=[]
-    for a,t in bl_stream:
-        if a>addr and a-addr<=dist*4:
-            out.append((hex(a),hex(t)))
-        if a>addr+dist*4: break
-    return out[:3]
-
-seen=set()
-for a,r,k in hits:
-    if (a,r) in seen: continue
-    seen.add((a,r))
-    print('HIT',hex(a),k,'r%d'%r,'method',meth_at(a),'bl',bl_after(a))
-for a,r in adrp_hits:
-    print('PTRHIT',hex(a),'method',meth_at(a),'bl',bl_after(a))
-
-# windows around first hits
-def win(addr,before=10,after=14):
-    s=max(base,addr-before*4)
-    f.seek(off+(s-base)); c=f.read((addr-s)+after*4)
-    for ins in md.disasm(c,s):
-        mark='>>' if ins.address==addr else '  '
-        print(mark,hex(ins.address),ins.mnemonic,ins.op_str)
-for a,r,k in hits[:4]:
-    print('--- window',hex(a),meth_at(a))
-    win(a)
-for a,r in adrp_hits[:3]:
-    print('--- ptr window',hex(a),meth_at(a))
-    win(a)
-
-# --- cert hash literal search
-try:
-    txt=open(OUT+'cert.txt').read()
-    m=re.search(r'SHA256:\s*([0-9A-F:]+)',txt)
-    if m:
-        hx=m.group(1).replace(':','').lower()
-        raw=bytes.fromhex(hx)
-        cands={hx,hx.upper(),':'.join(hx[i:i+2] for i in range(0,len(hx),2)).upper()}
-        cands.add(base64.b64encode(raw).decode())
-        cands.add(hashlib.sha1(raw).hexdigest())
-        print('CERT_SHA256',hx)
-        for i,e in enumerate(lits):
-            v=e.get('value','')
-            if v in cands:
-                print('CERT_LITERAL_MATCH',i,repr(v))
-except Exception as ex:
-    print('cert check err',ex)
-
-# --- show some strings around anti piracy words
-for i,e in enumerate(lits):
-    v=e.get('value','')
-    if any(k in v for k in ['official install','flagged','redownload the game','AUTH-BANNED','security error has been detected']):
-        print('STR',i,repr(v)[:200])
-PY
-          python3 /tmp/analyze.py 2>&1 | tail -120
+          python3 tools/xref.py 2>&1 | tail -160
 
       - name: smali inspect
         run: |
