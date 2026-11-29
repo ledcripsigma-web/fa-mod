@@ -1,0 +1,92 @@
+name: dump
+
+on:
+  workflow_dispatch:
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.x
+            9.x
+
+      - name: game version from apkpure page
+        id: ver
+        run: |
+          VER=$(curl -sL https://m.apkpure.com/forward-assault/com.blayzegames.newfps/download | grep -oE 'Forward Assault [0-9]+\.[0-9]+' | head -1 | awk '{print $2}')
+          echo "ver=${VER:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: download xapk
+        run: |
+          cd /tmp
+          curl -sL --retry 3 -o fa.xapk "https://d.apkpure.net/b/XAPK/com.blayzegames.newfps?version=latest&nc=arm64-v8a"
+          du -h fa.xapk
+
+      - name: pull metadata and lib only
+        run: |
+          cd /tmp && mkdir x && cd x
+          unzip -q ../fa.xapk
+          echo "--- files inside:"
+          find . -maxdepth 2 | head -40
+          BASE=$(find . -maxdepth 2 -name '*.apk' ! -iname '*config*' | head -1)
+          CFG=$(find . -maxdepth 2 -iname '*config*arm64*apk' | head -1)
+          echo "base=$BASE cfg=$CFG"
+          mkdir game && cd game
+          # figure out paths without unpacking the whole thing
+          META_PATH=$(zipinfo -1 ../"$BASE" | grep -i global-metadata.dat | head -1)
+          echo "metadata path in apk: $META_PATH"
+          unzip -qo "../$BASE" "$META_PATH"
+          mkdir -p /tmp/out
+          cp "$META_PATH" /tmp/out/global-metadata.dat
+          if [ -n "$CFG" ]; then
+            LIB_DIR=$(zipinfo -1 ../"$CFG" | grep -E '^lib/arm64-v8a/' | head -1 | cut -d/ -f1-2)
+            unzip -qo "../$CFG" "${LIB_DIR}/*" || true
+          else
+            unzip -qo "../$BASE" "lib/arm64-v8a/*" || true
+          fi
+          LIB=$(find lib -name 'libil2cpp.so' | head -1)
+          file "$LIB"
+          cp "$LIB" /tmp/out/libil2cpp.so
+
+      - name: run il2cpp dumper
+        run: |
+          cd /tmp
+          git clone --depth 1 https://github.com/Perfare/Il2CppDumper.git ipd || exit 1
+          cd ipd
+          echo "--- csproj frameworks:"
+          cat Il2CppDumper/*.csproj 2>/dev/null | grep -i targetframework || true
+          CSBIN=/tmp/ipdbin
+          dotnet publish Il2CppDumper/Il2CppDumper.csproj -c Release -o "$CSBIN" || {
+            sudo apt-get update -qq && sudo apt-get install -y -qq mono-complete > /dev/null
+            RELURL=$(curl -sL https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep browser_download_url | grep -vi framework | cut -d'"' -f4 | head -1)
+            curl -sL -o id.zip "$RELURL" && unzip -q id.zip -d /tmp/idbin
+          }
+          cd /tmp/out
+          ls -la
+          if [ -f "$CSBIN/Il2CppDumper.dll" ]; then
+            dotnet "$CSBIN/Il2CppDumper.dll" libil2cpp.so global-metadata.dat ./ dump_config.json < /dev/null || \
+              dotnet "$CSBIN/Il2CppDumper.dll" libil2cpp.so global-metadata.dat ./ < /dev/null
+          elif [ -d /tmp/idbin ]; then
+            mono /tmp/idbin/Il2CppDumper.exe libil2cpp.so global-metadata.dat ./ dump_config.json < /dev/null || \
+              mono /tmp/idbin/Il2CppDumper.exe libil2cpp.so global-metadata.dat ./ < /dev/null
+          else
+            exit 1
+          fi
+          echo "--- out:"
+          ls -la
+
+      - name: upload dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fa-dump-${{ steps.ver.outputs.ver }}
+          retention-days: 30
+          path: |
+            /tmp/out/dump.cs
+            /tmp/out/script.json
+            /tmp/out/stringliteral.json
+            /tmp/out/DummyDll/**
