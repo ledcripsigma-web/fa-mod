@@ -1,0 +1,74 @@
+name: probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: download xapk
+        run: |
+          mkdir -p /tmp/in && cd /tmp/in
+          curl -sL --retry 3 -o fa.xapk "https://d.apkpure.net/b/XAPK/com.blayzegames.newfps?version=latest&nc=arm64-v8a"
+          du -h fa.xapk
+
+      - name: unpack listing
+        run: |
+          cd /tmp/in && mkdir x && cd x
+          unzip -q ../fa.xapk
+          echo "=== top level:"
+          ls -la
+          echo "=== manifest.json:"
+          cat */manifest.json 2>/dev/null | head -80 || cat manifest.json 2>/dev/null | head -80
+          for a in *.apk */**/*.apk; do
+            [ -f "$a" ] || continue
+            echo "=== $a ($(du -h "$a" | cut -f1))"
+            unzip -l "$a" | awk '{print $4}' | grep -vE '^$' | cut -d/ -f1-2 | sort | uniq -c | sort -rn | head -12
+          done
+          echo "=== obb?"
+          find . -iname '*.obb' | head
+
+      - name: merge and inspect
+        run: |
+          cd /tmp/in
+          curl -sL -o apkeditor.jar https://github.com/REAndroid/APKEditor/releases/download/V1.4.2/APKEditor-1.4.2.jar
+          java -jar apkeditor.jar m -i fa.xapk -o merged.apk || true
+          ls -la merged.apk
+          echo "=== merged top dirs:"
+          unzip -l merged.apk | awk '{print $4}' | cut -d/ -f1-2 | sort | uniq -c | sort -rn | head -15
+          echo "=== assets/bin/Data present?"
+          unzip -l merged.apk | grep -c 'assets/bin/Data/' || true
+          echo "=== manifest:"
+          java -jar apkeditor.jar x -i merged.apk -o man AndroidManifest.xml > /dev/null 2>&1 || true
+          cat man/AndroidManifest.xml 2>/dev/null | head -60
+
+      - name: decode and grep smali
+        run: |
+          cd /tmp/in
+          java -jar apkeditor.jar d -i merged.apk -o dec > /dev/null 2>&1 || true
+          echo "=== smali hits:"
+          grep -rlE 'play\.google\.com/store|com\.android\.vending|UnityDownloader|AssetPackManager|assetpacks' dec --include=*.smali 2>/dev/null | head -30
+          echo "=== context:"
+          for f in $(grep -rlE 'play\.google\.com/store|com\.android\.vending' dec --include=*.smali 2>/dev/null | head -5); do
+            echo "--- $f"; grep -nE 'play\.google\.com/store|com\.android\.vending|startActivity|ACTION_VIEW' "$f" | head -10
+          done
+
+      - name: upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-report
+          path: |
+            /tmp/in/*.apk
+            /tmp/in/man/**
+            /tmp/in/x/**/manifest.json
+          retention-days: 5
