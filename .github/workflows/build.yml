@@ -18,14 +18,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: android sdk
-        uses: android-actions/setup-android@v3
-
-      - name: sdk packages
+      - name: android sdk paths
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
-          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-34/android.jar" >> "$GITHUB_ENV"
-          echo "ANDROID_BT=$ANDROID_HOME/build-tools/34.0.0" >> "$GITHUB_ENV"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+          AJ=$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          echo "ANDROID_JAR=$AJ" >> "$GITHUB_ENV"
+          echo "ANDROID_BT=${BT%/}" >> "$GITHUB_ENV"
+          ls -la "$AJ" "${BT}zipalign" "${BT}d8"
 
       - name: ndk
         run: |
@@ -51,7 +51,7 @@ jobs:
 
       - name: java mod
         run: |
-          mkdir -p /tmp/cls
+          mkdir -p /tmp/cls /tmp/dx
           javac -source 8 -target 8 -cp "$ANDROID_JAR" -d /tmp/cls mod/java/com/fa/mod/*.java
           "$ANDROID_BT/d8" --release --lib "$ANDROID_JAR" --min-api 24 --output /tmp/dx /tmp/cls/com/fa/mod/*.class
           mv /tmp/dx/classes.dex /tmp/in/classes2.dex
